@@ -6,6 +6,5 @@
 #include "../config.h"
 
 bool readArtDmx(uint8_t* dmxBuffer);
-void sendArtDmx(uint16_t universe, uint8_t* dmxData);
 
 #endif

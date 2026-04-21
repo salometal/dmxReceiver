@@ -200,7 +200,7 @@ header.expanded .header-extra-panel {
 
 nav {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   background: #111;
   position: sticky;
   top: 0;

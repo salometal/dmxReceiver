@@ -9,7 +9,6 @@
 #include "core/artnet_engine.h"
 #include "core/dmx_engine.h"
 #include "net/network_engine.h"
-#include "net/keypad_engine.h"
 #include "hw/hw_manager.h"
 
 
@@ -17,46 +16,22 @@
 AsyncWebServer server(80);
 WiFiUDP udp;
 uint8_t packetBuffer[600];
-//uint8_t *packetBuffer = NULL;
 Config settings; 
 uint8_t *main_dmx_buffer = NULL; 
-uint8_t *keypad_dmx_buffer = NULL; // Dichiarazione buffer del keypad 
-uint8_t *main_target_buffer = NULL;
 volatile SemaphoreHandle_t dmx_mutex = NULL; 
 bool dmxDriverInstalled = false; 
 dmx_port_t dmxPort = 1; 
 String wifiScanResults = "";
-// 0 = Libero, 1 = Task DMX (Core 0), 2 = Art-Net (Core 1), 3 = WebServer
-volatile int mutex_owner = 0;
-bool keypadModeEnabled = false; // keypad enable
-
-// Flag per gestire lo stato del socket UDP senza usare localPort()
 bool udpActive = false;
-bool wasRunningBeforeKeypad = false;
 bool artnetConfirmed = false;
-bool sceneActive = false;
-bool preBlackoutRunning = false;
-
-
-float crossfadeProgress = 0.0f;
-bool crossfadeActive = false;
-uint8_t crossfade_buffer_a[513];
-float currentFadeTime = 0.0f;
-float keypadFadeProgress = 0.0f;
-uint8_t keypad_fade_start[513]; // snapshot al momento dell'avvio fade
-bool keypadFading = false;
-
-
 uint32_t lastPacketTime = 0;
-
-
 TaskHandle_t dmxTaskHandle = NULL;
 TaskHandle_t netTaskHandle = NULL;
 
 
 void initWiFiConnection() {
 
-const char* apSSID = "DMX-toolbox";
+const char* apSSID = "DMX-reciver";
     const char* apPASS = "12345678";
     IPAddress apIP(192, 168, 1, 1);
     IPAddress apSubnet(255, 255, 255, 0);
@@ -115,8 +90,8 @@ const char* apSSID = "DMX-toolbox";
 void setupMDNS() {
 
     if (strlen(settings.hostname) < 3) {
-        strcpy(settings.hostname, "dmxtoolbox"); 
-        Serial.println("[mDNS] Hostname non valido, uso default: dmxtoolbox");
+        strcpy(settings.hostname, "dmxreciver"); 
+        Serial.println("[mDNS] Hostname non valido, uso default: dmxreciver");
     }
 
     // Usiamo l'hostname salvato nelle settings
@@ -130,9 +105,9 @@ void setupMDNS() {
         MDNS.addService("artnet", "udp", 6454);
         MDNS.addService("dmxtoolbox", "tcp", 80);
         // TXT record per family discovery
-        MDNS.addServiceTxt("dmxtoolbox", "tcp", "type", "pro");
-        MDNS.addServiceTxt("dmxtoolbox", "tcp", "version", "2.5");
-        MDNS.addServiceTxt("dmxtoolbox", "tcp", "caps", "dmxin,artnet,keypad,snap");
+        MDNS.addServiceTxt("dmxtoolbox", "tcp", "type", "receiver");
+        MDNS.addServiceTxt("dmxtoolbox", "tcp", "version", "1.0");
+        MDNS.addServiceTxt("dmxtoolbox", "tcp", "caps", "artnet,dmxout");
     }
 }
 
@@ -141,9 +116,7 @@ void setup() {
     Serial.begin(115200);
 
      hw_init();   
-pinMode(RELAY_PIN, OUTPUT);
-pinMode(RELAY_PIN2, OUTPUT);
-setRelay(RELAY_ON); // default al boot
+
 
     
     // Inizializzazione Watchdog (10 secondi)
@@ -154,13 +127,6 @@ setRelay(RELAY_ON); // default al boot
     dmx_mutex = xSemaphoreCreateMutex();
     main_dmx_buffer = (uint8_t *)heap_caps_malloc(516, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (main_dmx_buffer != NULL) memset(main_dmx_buffer, 0, 516);
-
-     keypad_dmx_buffer = (uint8_t *)heap_caps_malloc(516, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-    if (keypad_dmx_buffer != NULL) {
-        memset(keypad_dmx_buffer, 0, 516 );
-    } 
-    main_target_buffer = (uint8_t *)heap_caps_malloc(516, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-    if (main_target_buffer != NULL) memset(main_target_buffer, 0, 516);
 
     delay(1000);
 
@@ -176,28 +142,15 @@ if(LittleFS.begin(true)) {
         }
     } else {
         // --- PRIMO AVVIO IN ASSOLUTO ---
-        Serial.println("[FS] Config non trovata. Inizializzazione Default...");
-        memset(&settings, 0, sizeof(Config)); // Pulisce tutta la struct (nomi macro inclusi)
-        
-        // Imposta valori minimi di fabbrica
-        strlcpy(settings.hostname, "dmxtoolbox", sizeof(settings.hostname));
-        settings.refreshRate = 25;
-        settings.universe = 0;
-        strlcpy(settings.easyPin, "0000", sizeof(settings.easyPin));
-        
-        // Inizializza i nomi macro come vuoti (opzionale se usi memset sopra)
-    for(int i=0; i<10; i++) {
-    memset(settings.macros[i], 0, sizeof(settings.macros[i]));
-    
-    memset(settings.snapNames[i], 0, sizeof(settings.snapNames[i]));
-}
-        
-
-        saveConfiguration(); // Crea il file config.bin iniziale
+            memset(&settings, 0, sizeof(Config));
+            strlcpy(settings.hostname, "dmxreceiver", sizeof(settings.hostname));
+            settings.refreshRate = 25;
+            settings.universe = 0;
+            saveConfiguration();
     }
+ 
 
 }
-
 
 
     // --- PROTEZIONE ANTI-ZERO E LIMITI ---
@@ -248,27 +201,7 @@ if(LittleFS.begin(true)) {
     vTaskDelay(pdMS_TO_TICKS(100));
     xTaskCreatePinnedToCore(networkTask, "Net_Core1", 8192, NULL, 3, &netTaskHandle, 1);
 
-    //task fadein keypad
-    xTaskCreatePinnedToCore(
-    fadeTask,
-    "fadeTask",
-    4096,
-    NULL,
-    1,
-    NULL,
-    1  // Core 1 — stesso del network
-    );
-    //task crossfade 
-    xTaskCreatePinnedToCore(
-    crossfadeTask,
-    "crossfadeTask",
-    4096,
-    NULL,
-    1,
-    NULL,
-    1
-);
-
+   
     Serial.println("--- SISTEMA PRONTO ---");
 }
 
@@ -276,17 +209,7 @@ void loop() {
    hw_loop();
     esp_task_wdt_reset();
     
-    // Gestione Art-Net UDP dinamica basata sul flag udpActive
-    if (settings.isRunning && settings.mode == 1) {
-   
-    } else {
-        if (udpActive) {
-         
-            udp.stop();
-            udpActive = false;
-            
-        }
-    }
+    
 
     vTaskDelay(pdMS_TO_TICKS(100)); 
 }
