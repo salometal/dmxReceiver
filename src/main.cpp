@@ -5,11 +5,14 @@
 #include <esp_task_wdt.h>
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
 #include "config.h"
 #include "core/artnet_engine.h"
 #include "core/dmx_engine.h"
 #include "net/network_engine.h"
 #include "hw/hw_manager.h"
+
 
 
 // --- GLOBALI ---
@@ -28,10 +31,67 @@ uint32_t lastPacketTime = 0;
 TaskHandle_t dmxTaskHandle = NULL;
 TaskHandle_t netTaskHandle = NULL;
 
+// Provisioning
+const char* PROV_SSID = "DMX-TOOLBOX-PRV";
+const char* PROV_PASS = "Dmx7oolbox!Prv9";
+
+
+bool tryProvisioning() {
+    Serial.println("[PROV] Tentativo connessione AP provisioning...");
+    
+    WiFi.begin(PROV_SSID, PROV_PASS);
+    unsigned long startMs = millis();
+    
+    while (WiFi.status() != WL_CONNECTED && millis() - startMs < 8000) {
+        delay(500);
+        Serial.print(".");
+        esp_task_wdt_reset();
+    }
+    
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.println("\n[PROV] AP provisioning non trovato");
+        WiFi.disconnect();
+        return false;
+    }
+    
+    Serial.println("\n[PROV] Connesso all'AP provisioning");
+    
+    // Scarica config
+    HTTPClient http;
+    http.begin("http://192.168.4.1/provision");
+    int code = http.GET();
+    
+    if (code != 200) {
+        Serial.printf("[PROV] Errore download config: %d\n", code);
+        http.end();
+        WiFi.disconnect();
+        return false;
+    }
+    
+    String payload = http.getString();
+    http.end();
+    
+    // Parsa JSON
+    StaticJsonDocument<256> doc;
+    if (deserializeJson(doc, payload) != DeserializationError::Ok) {
+        Serial.println("[PROV] Errore parsing JSON");
+        WiFi.disconnect();
+        return false;
+    }
+    
+    // Salva credenziali — sempre DHCP
+    strlcpy(settings.ssid, doc["ssid"] | "", sizeof(settings.ssid));
+    strlcpy(settings.pass, doc["pass"] | "", sizeof(settings.pass));
+    settings.use_dhcp = 1;
+    saveConfiguration();
+    
+    Serial.printf("[PROV] Config salvata — SSID: %s\n", settings.ssid);
+    WiFi.disconnect();
+    return true;
+}
 
 void initWiFiConnection() {
-
-const char* apSSID = "DMX-reciver";
+    const char* apSSID = "DMX-receiver";
     const char* apPASS = "12345678";
     IPAddress apIP(192, 168, 1, 1);
     IPAddress apSubnet(255, 255, 255, 0);
@@ -40,39 +100,45 @@ const char* apSSID = "DMX-reciver";
         Serial.printf("[NET] Tentativo connessione a: %s\n", settings.ssid);
         
         if (settings.use_dhcp == 0) {
-            WiFi.config(IPAddress(settings.ip[0], settings.ip[1], settings.ip[2], settings.ip[3]),
-                        IPAddress(settings.gateway[0], settings.gateway[1], settings.gateway[2], settings.gateway[3]),
-                        IPAddress(settings.subnet[0], settings.subnet[1], settings.subnet[2], settings.subnet[3]));
+            WiFi.config(
+                IPAddress(settings.ip[0], settings.ip[1], settings.ip[2], settings.ip[3]),
+                IPAddress(settings.gateway[0], settings.gateway[1], settings.gateway[2], settings.gateway[3]),
+                IPAddress(settings.subnet[0], settings.subnet[1], settings.subnet[2], settings.subnet[3])
+            );
         }
         
         WiFi.begin(settings.ssid, settings.pass);
-
-        // --- IL CRONOMETRO DI SICUREZZA ---
         unsigned long startAttemptTime = millis();
         
-        // Aspetta finché non si connette O finché non passano 30 secondi
         while (WiFi.status() != WL_CONNECTED && millis() - startAttemptTime < 30000) {
             delay(500);
             Serial.print(".");
-            esp_task_wdt_reset(); // Reset del watchdog per non far resettare l'ESP durante l'attesa
+            esp_task_wdt_reset();
         }
 
         if (WiFi.status() == WL_CONNECTED) {
             Serial.println("\n[NET] WiFi Connesso con successo!");
-            return; // Esci dalla funzione, tutto ok
+            return;
         } else {
-            Serial.println("\n[NET] Timeout raggiunto. Il router non risponde.");
+            Serial.println("\n[NET] Timeout raggiunto.");
         }
     }
 
+    // ← TENTATIVO PROVISIONING prima del fallback AP
+    WiFi.disconnect();
+    WiFi.mode(WIFI_STA);
+    if (tryProvisioning()) {
+        // Config salvata — riavvia per connettersi con le nuove credenziali
+        Serial.println("[PROV] Riavvio per applicare config...");
+        delay(1000);
+        ESP.restart();
+    }
+
     // --- FALLBACK AP ---
-  
     Serial.printf("[NET] Avvio AP: %s\n", apSSID);
     WiFi.disconnect(); 
     WiFi.mode(WIFI_AP);
-    
-    // Configurazione IP 192.168.1.1
-    WiFi.softAPConfig(apIP, apIP, apSubnet); // Gateway = apIP
+    WiFi.softAPConfig(apIP, apIP, apSubnet);
     
     if (WiFi.softAP(apSSID, apPASS)) {
         Serial.print("[NET] AP Pronto. IP: ");
@@ -80,10 +146,20 @@ const char* apSSID = "DMX-reciver";
     } else {
         Serial.println("[ERR] Errore avvio Access Point!");
     }
-
 }
 
-
+String resolveHostname(const char* baseHostname) {
+    String candidate = String(baseHostname);
+    int found = MDNS.queryHost(candidate + ".local");
+    if (found == 0) return candidate;
+    
+    for (int i = 1; i <= 20; i++) {
+        candidate = String(baseHostname) + "-" + String(i);
+        found = MDNS.queryHost(candidate + ".local");
+        if (found == 0) return candidate;
+    }
+    return String(baseHostname) + "-" + String(millis() % 9999);
+}
 
 
 
@@ -191,6 +267,16 @@ if(LittleFS.begin(true)) {
 
     // Gestione Connessione WiFi
    initWiFiConnection();
+
+   if (WiFi.status() == WL_CONNECTED) {
+        String resolvedName = resolveHostname(settings.hostname);
+        if (resolvedName != String(settings.hostname)) {
+            Serial.printf("[mDNS] Conflitto hostname — uso: %s\n", resolvedName.c_str());
+            strlcpy(settings.hostname, resolvedName.c_str(), sizeof(settings.hostname));
+            saveConfiguration();
+        }
+    }
+
    hw_boot();
     setupMDNS();
     setupWebServer(); 
