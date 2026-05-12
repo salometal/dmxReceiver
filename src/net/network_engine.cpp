@@ -3,11 +3,13 @@
 #include <LittleFS.h>
 #include <esp_task_wdt.h>
 #include <ESPmDNS.h>
+#include <ArduinoJson.h>
 #include "network_engine.h"
 #include "core/artnet_engine.h"
 #include "update_engine.h"
 #include "../hw/hw_manager.h"
 #include "../config.h"
+#include "sse_engine.h"
 
 // Riferimenti esterni
 extern AsyncWebServer server;
@@ -44,21 +46,32 @@ void setupWebServer() {
         request->send(200, "text/plain", wifiScanResults);
     });
 
-    server.on("/status", HTTP_GET, [](AsyncWebServerRequest *request){
-        String currentSSID = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : "DISCONNECTED";
-        String currentIP   = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+#include "../core/device_state.h"
 
-        String s = currentSSID;                                    // 0
-        s += "|" + currentIP;                                      // 1
-        s += "|" + String(settings.universe);                      // 2
-        s += "|" + String(settings.refreshRate);                   // 3
-        s += "|" + String(settings.hostname);                      // 4
-        s += "|" + String(artnetConfirmed ? "1" : "0");            // 5
-        s += "|" + String(millis() / 1000);                        // 6 uptime
-        
+server.on("/status", HTTP_GET, [](AsyncWebServerRequest *request){
+    String currentSSID = (WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : "DISCONNECTED";
+    String currentIP   = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
 
-        request->send(200, "text/plain", s);
-    });
+    StaticJsonDocument<512> doc;
+    doc["ssid"]     = currentSSID;
+    doc["ip"]       = currentIP;
+    doc["universe"] = settings.universe;
+    doc["refresh"]  = settings.refreshRate;
+    doc["hostname"] = settings.hostname;
+    doc["artnet"]   = artnetConfirmed;
+    doc["uptime"]   = (uint32_t)(millis() / 1000);
+    doc["running"]  = artnetConfirmed;
+    doc["state"]    = getDeviceState();
+    doc["type"]     = "receiver";
+
+    size_t fsTotal = LittleFS.totalBytes();
+    size_t fsUsed  = LittleFS.usedBytes();
+    doc["fs"] = (fsTotal > 0) ? (int)((fsUsed * 100) / fsTotal) : 0;
+
+    String out;
+    serializeJson(doc, out);
+    request->send(200, "application/json", out);
+});
 
     server.on("/favicon.ico", HTTP_GET, [](AsyncWebServerRequest *request){
         request->send(404, "text/plain", "");
@@ -158,6 +171,7 @@ server.on("/download-config", HTTP_GET, [](AsyncWebServerRequest *request){
 });
     setupUpdateEndpoints(server);
     server.serveStatic("/", LittleFS, "/");
+    setupSSE(server);
     server.begin();
 }
 

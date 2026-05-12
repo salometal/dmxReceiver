@@ -12,6 +12,7 @@
 #include "core/dmx_engine.h"
 #include "net/network_engine.h"
 #include "hw/hw_manager.h"
+#include "net/sse_engine.h"
 
 
 
@@ -163,30 +164,30 @@ String resolveHostname(const char* baseHostname) {
 
 
 
-void setupMDNS() {
-
-    if (strlen(settings.hostname) < 3) {
-        strcpy(settings.hostname, "dmxreciver"); 
-        Serial.println("[mDNS] Hostname non valido, uso default: dmxreciver");
+void setupMDNS(const char* hostname) {
+    if (strlen(hostname) < 3) {
+        hostname = "dmxreceiver";
+        Serial.println("[mDNS] Hostname non valido, uso default: dmxreceiver");
     }
 
-    // Usiamo l'hostname salvato nelle settings
-   if (!MDNS.begin(settings.hostname)) {
+    if (!MDNS.begin(hostname)) {
         Serial.println("Errore configurazione mDNS!");
     } else {
-        Serial.printf("mDNS avviato: http://%s.local\n", settings.hostname);
-        
-        // OPZIONALE: Annuncia che questo è un servizio HTTP e Art-Net
+        Serial.printf("mDNS avviato: http://%s.local\n", hostname);
         MDNS.addService("http", "tcp", 80);
         MDNS.addService("artnet", "udp", 6454);
         MDNS.addService("dmxtoolbox", "tcp", 80);
-        // TXT record per family discovery
         MDNS.addServiceTxt("dmxtoolbox", "tcp", "type", "receiver");
         MDNS.addServiceTxt("dmxtoolbox", "tcp", "version", "1.0");
         MDNS.addServiceTxt("dmxtoolbox", "tcp", "caps", "artnet,dmxout");
+        // UUID chip
+        uint64_t mac = ESP.getEfuseMac();
+        char uuid[17];
+        snprintf(uuid, sizeof(uuid), "%04X%08X", (uint16_t)(mac >> 32), (uint32_t)mac);
+        MDNS.addServiceTxt("dmxtoolbox", "tcp", "uuid", String(uuid));
+        Serial.printf("[mDNS] UUID: %s\n", uuid);
     }
 }
-
 
 void setup() {
     Serial.begin(115200);
@@ -268,18 +269,19 @@ if(LittleFS.begin(true)) {
     // Gestione Connessione WiFi
    initWiFiConnection();
 
-   if (WiFi.status() == WL_CONNECTED) {
+
+    if (WiFi.status() == WL_CONNECTED) {
         String resolvedName = resolveHostname(settings.hostname);
         if (resolvedName != String(settings.hostname)) {
-            Serial.printf("[mDNS] Conflitto hostname — uso: %s\n", resolvedName.c_str());
-            strlcpy(settings.hostname, resolvedName.c_str(), sizeof(settings.hostname));
-            saveConfiguration();
+            Serial.printf("[mDNS] Conflitto hostname — uso temporaneamente: %s\n", resolvedName.c_str());
         }
+        hw_boot();
+        setupMDNS(resolvedName.c_str());
+    } else {
+        hw_boot();
+        setupMDNS(settings.hostname);
     }
-
-   hw_boot();
-    setupMDNS();
-    setupWebServer(); 
+    setupWebServer();
 
 
     // --- AVVIO TASK (UNA VOLTA SOLA) ---

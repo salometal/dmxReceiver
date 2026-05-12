@@ -22,46 +22,32 @@ document.addEventListener('DOMContentLoaded', () => {
 // ============================================================
 function updateStatus() {
     fetch('/status')
-        .then(r => r.text())
-        .then(data => {
-            const p = data.split("|");
-            if (p.length < 6) return;
+        .then(r => r.json())
+        .then(d => {
+            currentIP       = d.ip;
+            currentUniverse = d.universe;
+            currentRefresh  = String(d.refresh);
 
-            const ssid           = p[0];
-            currentIP            = p[1];
-            currentUniverse      = p[2];
-            currentRefresh       = p[3];
-            const savedHostname  = p[4];
-            const artnetConfirmed = p[5] === "1";
-            const uptime         = p[6];
+            document.getElementById("ssid-badge").innerText = "WIFI: " + d.ssid;
 
-            // Badge WIFI
-            document.getElementById("ssid-badge").innerText = "WIFI: " + ssid;
-
-            // Badge stato segnale
             const modeBadge = document.getElementById("mode-badge");
-            if (artnetConfirmed) {
+            if (d.artnet) {
                 modeBadge.innerText = "🟢 LIVE";
                 modeBadge.style.backgroundColor = "var(--success)";
-                modeBadge.style.border = "";
             } else {
                 modeBadge.innerText = "🟡 IN ASCOLTO";
                 modeBadge.style.backgroundColor = "#ff9800";
-                modeBadge.style.border = "";
             }
 
-            // IP corrente
             const currentIpDisplay = document.getElementById("current-ip");
             if (currentIpDisplay) currentIpDisplay.innerText = currentIP;
 
-            // Hostname input
             const hostInput = document.getElementById('hostname-input');
             if (hostInput && document.activeElement !== hostInput) {
-                hostInput.value = savedHostname || "dmxreceiver";
+                hostInput.value = d.hostname || "dmxreceiver";
                 validateHostname(hostInput);
             }
 
-            // Pannello sistema
             const valIp = document.getElementById("val-ip");
             if (valIp) valIp.innerText = currentIP;
 
@@ -72,9 +58,8 @@ function updateStatus() {
             if (valHz) valHz.innerText = currentRefresh + " Hz";
 
             const valUp = document.getElementById("val-up");
-            if (valUp && uptime) valUp.innerText = formatUptime(parseInt(uptime));
-
-         })
+            if (valUp && d.uptime) valUp.innerText = formatUptime(d.uptime);
+        })
         .catch(e => console.error("Errore status:", e));
 }
 

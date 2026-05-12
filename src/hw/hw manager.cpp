@@ -81,7 +81,7 @@ void hw_loop() {
     static uint32_t pressStart = 0;
     static bool actionDone = false;
 
-    if (statoAttuale == LOW) {
+      if (statoAttuale == LOW) {
         if (ultimoStato == HIGH) {
             pressStart = millis();
             actionDone = false;
